@@ -9,6 +9,7 @@ const store = {
 let session = null; // { token, exp }
 let current = '';
 let retried = false;
+let starts = []; // recent page starts, to catch pages that reload forever
 
 async function login(relay, key) {
   let res;
@@ -43,6 +44,7 @@ function toUrl(text) {
 
 async function open(url) {
   current = url;
+  starts = [];
   $('address').value = url;
   if (!(await ensureSession())) return;
   const u = new URL(url);
@@ -50,6 +52,16 @@ async function open(url) {
   $('view').hidden = false;
   $('bar').hidden = false;
   $('view').src = store.relay + '/' + session.token + '/' + u.protocol.slice(0, -1) + '/' + u.host + u.pathname + u.search + u.hash;
+}
+
+function stopLoop(url) {
+  starts = [];
+  $('view').src = 'about:blank';
+  $('view').hidden = true;
+  $('home').hidden = false;
+  $('bar').hidden = true;
+  $('status').textContent = new URL(url).host + " kept reloading itself, so it was stopped. It may not work through the relay.";
+  document.title = 'Relay';
 }
 
 function openSetup(message = '') {
@@ -93,7 +105,12 @@ $('setup-form').addEventListener('submit', async (e) => {
 addEventListener('message', (e) => {
   if (e.source !== $('view').contentWindow || e.origin !== store.relay) return;
   const d = e.data || {};
-  if (d.type === 'proxy:nav' && typeof d.url === 'string' && /^https?:\/\//.test(d.url)) {
+  if (d.type === 'proxy:start' && typeof d.url === 'string' && /^https?:\/\//.test(d.url)) {
+    const now = Date.now();
+    starts = starts.filter((s) => now - s.at < 15000);
+    starts.push({ url: d.url, at: now });
+    if (starts.filter((s) => s.url === d.url).length >= 5) stopLoop(d.url);
+  } else if (d.type === 'proxy:nav' && typeof d.url === 'string' && /^https?:\/\//.test(d.url)) {
     current = d.url;
     if (document.activeElement !== $('address')) $('address').value = d.url;
     document.title = (typeof d.title === 'string' && d.title) || 'Relay';

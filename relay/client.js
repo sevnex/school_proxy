@@ -35,15 +35,30 @@
   }
   function realUrl() {
     var x = /^\/\d+\.[\w-]+\/(https?)\/([^\/]+)(.*)$/.exec(location.pathname);
-    return x ? x[1] + '://' + x[2] + (x[3] || '/') + location.search + location.hash : '';
+    // Some sites set their own short address, which drops the relay prefix.
+    return (x ? x[1] + '://' + x[2] + (x[3] || '/') : m[2] + '://' + m[3] + location.pathname) + location.search + location.hash;
   }
 
   // Network APIs
-  var _fetch = window.fetch;
+  var _fetch = window.fetch, _Request = window.Request;
+  window.Request = new Proxy(_Request, {
+    construct: function (T, args, nt) {
+      if (!(args[0] instanceof _Request)) args[0] = rewrite(args[0]);
+      return Reflect.construct(T, args, nt);
+    }
+  });
   window.fetch = function (input, init) {
-    if (input instanceof Request) {
+    if (input instanceof _Request) {
       var r = rewrite(input.url);
-      return _fetch.call(window, r === input.url ? input : new Request(r, input), init);
+      if (r === input.url) return _fetch.call(window, input, init);
+      if (!input.body) return _fetch.call(window, new _Request(r, input), init);
+      // Copying a Request turns its body into a stream, which browsers only send over HTTP/2. Buffer it instead.
+      return input.arrayBuffer().then(function (body) {
+        return _fetch.call(window, new _Request(r, {
+          method: input.method, headers: input.headers, body: body, credentials: input.credentials,
+          cache: input.cache, redirect: input.redirect, signal: input.signal
+        }), init);
+      });
     }
     return _fetch.call(window, rewrite(input), init);
   };
@@ -144,10 +159,11 @@
   function report() {
     if (parent !== window) parent.postMessage({ type: 'proxy:nav', url: realUrl(), title: document.title }, '*');
   }
+  if (parent !== window) parent.postMessage({ type: 'proxy:start', url: realUrl() }, '*');
   ['pushState', 'replaceState'].forEach(function (n) {
-    var orig = history[n];
-    history[n] = function (s, t, u) {
-      var r = orig.call(history, s, t, u === undefined || u === null ? u : rewrite(u));
+    var orig = History.prototype[n];
+    History.prototype[n] = function (s, t, u) {
+      var r = orig.call(this, s, t, u === undefined || u === null ? u : rewrite(u));
       report();
       return r;
     };
@@ -155,7 +171,7 @@
   if (window.navigation && navigation.addEventListener) {
     navigation.addEventListener('navigate', function (e) {
       var to = e.destination.url, r = rewrite(to);
-      if (r === to || !e.cancelable || e.formData || e.downloadRequest !== null) return;
+      if (r === to || e.destination.sameDocument || !e.cancelable || e.formData || e.downloadRequest !== null) return;
       e.preventDefault();
       setTimeout(function () { location.assign(r); });
     });
